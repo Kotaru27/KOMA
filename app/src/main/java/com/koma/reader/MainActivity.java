@@ -153,7 +153,7 @@ public class MainActivity extends Activity {
         LinearLayout meta=horizontal();libraryMessage=text("",12,0xff999999);flex(meta,libraryMessage);sortButton=action(sortNames[sortMode]+"  ▾",this::showSort);sortButton.setTextSize(12);meta.addView(sortButton);manager.addView(meta);
         libraryRows=new AxisList(this);libraryRows.setOverScrollMode(View.OVER_SCROLL_NEVER);libraryRows.setItemAnimator(null);libraryRows.setClipToPadding(false);
         libraryLayout=new LinearLayoutManager(this);libraryAdapter=new RowAdapter();
-        shelfLayout=new GridLayoutManager(this,2);shelfAdapter=new ShelfAdapter();
+        shelfLayout=new GridLayoutManager(this,2);shelfAdapter=new ShelfAdapter(this);
         shelfLayout.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup(){
             @Override public int getSpanSize(int position){return shelfAdapter.getItemViewType(position)==ShelfAdapter.RESUME?shelfLayout.getSpanCount():1;}
         });
