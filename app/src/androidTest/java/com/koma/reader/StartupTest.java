@@ -20,16 +20,15 @@ public class StartupTest {
    Archives a=new Archives(c);Library.Chapter ch=new Library.Chapter("fixture",android.net.Uri.fromFile(f).toString(),f.length(),f.lastModified());
    List<Archives.Page> pages=a.index(ch);assertEquals(4,pages.size());assertEquals("1.png",pages.get(0).entry);assertEquals("10.png",pages.get(3).entry);assertEquals(32,a.decode(pages.get(0),100).getWidth());
    try{a.decode(pages.get(2),100);fail("Corrupt page decoded");}catch(IOException expected){}
-   CoverStore covers=new CoverStore(c);Bitmap cover=covers.cover(ch);assertNotNull(cover);assertEquals(32,cover.getWidth());assertNotNull(covers.cached(ch));
    f.delete();
  }
 
- @Test public void shelfUsesCustomThenFolderThenFirstReadableChapter() throws Exception {
+ @Test public void shelfUsesCustomThenFolderAndNeverChapterArt() throws Exception {
    android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
    File folder=java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(),"shelf").toFile();
    File sidecar=new File(folder,"cover.jpg");
    File archive=new File(folder,"Chapter 01 (ab1234).cbz");
-   File invalid=new File(folder,"Chapter 00.cbz");
+   File pickedImage=new File(folder,"picked.jpg");
    Bitmap page=Bitmap.createBitmap(32,48,Bitmap.Config.ARGB_8888);
    Bitmap explicit=Bitmap.createBitmap(16,24,Bitmap.Config.ARGB_8888);
    Bitmap chosen=Bitmap.createBitmap(24,36,Bitmap.Config.ARGB_8888);
@@ -40,23 +39,27 @@ public class StartupTest {
        zip.putNextEntry(new ZipEntry("1.png"));
        page.compress(Bitmap.CompressFormat.PNG,100,zip);zip.closeEntry();
      }
-     try(OutputStream out=new FileOutputStream(invalid)){out.write(1);}
      try(OutputStream out=new FileOutputStream(sidecar)){explicit.compress(Bitmap.CompressFormat.JPEG,90,out);}
-     manga.chapters.add(chapter(invalid));
+     try(OutputStream out=new FileOutputStream(pickedImage)){chosen.compress(Bitmap.CompressFormat.JPEG,90,out);}
      manga.chapters.add(chapter(archive));
+     assertNull(covers.cover(manga));
+     assertNull(covers.cached(manga));
      manga.cover=chapter(sidecar);
      assertEquals(16,covers.cover(manga).getWidth());
-     covers.setCustomCover(manga,chosen);
+     covers.setCustomCover(manga,android.net.Uri.fromFile(pickedImage));
      assertEquals(24,covers.cover(manga).getWidth());
      assertEquals(24,new CoverStore(context).cover(manga).getWidth());
      covers.resetCustomCover(manga);
      assertEquals(16,covers.cover(manga).getWidth());
      manga.cover=null;
-     assertEquals(32,covers.cover(manga).getWidth());
+     assertNull(covers.cover(manga));
+     try(OutputStream out=new FileOutputStream(sidecar)){out.write(1);}
+     manga.cover=chapter(sidecar);
+     assertNull(covers.cover(manga));
    }finally {
      covers.resetCustomCover(manga);
      page.recycle();explicit.recycle();chosen.recycle();
-     sidecar.delete();archive.delete();invalid.delete();folder.delete();
+     sidecar.delete();archive.delete();pickedImage.delete();folder.delete();
    }
  }
 

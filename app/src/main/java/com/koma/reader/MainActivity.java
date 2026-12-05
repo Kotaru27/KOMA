@@ -309,15 +309,10 @@ public class MainActivity extends Activity {
         List<String> labels=new ArrayList<>();
         List<Runnable> actions=new ArrayList<>();
         labels.add("Choose an image");actions.add(()->pickCover(manga));
-        Archives.Page page=selected!=null&&selected.uri.equals(manga.uri)?current():null;
-        if(page!=null){
-            labels.add("Use current page");
-            actions.add(()->changeCover(()->covers.setCustomCover(manga,archives.decode(page,420)),"Cover saved"));
-        }
         try{
             if(covers.hasCustomCover(manga)){
-                labels.add("Reset to automatic cover");
-                actions.add(()->changeCover(()->covers.resetCustomCover(manga),"Automatic cover restored"));
+                labels.add("Remove custom cover");
+                actions.add(()->changeCover(()->covers.resetCustomCover(manga),"Custom cover removed"));
             }
         }catch(Exception ignored){}
         new AlertDialog.Builder(this).setTitle("Manga cover")
