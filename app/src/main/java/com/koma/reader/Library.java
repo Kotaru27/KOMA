@@ -23,8 +23,14 @@ final class Library {
     }
     static class Manga {
         final String name,uri; final List<Chapter> chapters=new ArrayList<>();
+        Chapter cover;
         Manga(String n,String u){name=n;uri=u;}
-        JSONObject json()throws JSONException {JSONArray a=new JSONArray();for(Chapter c:chapters)a.put(c.json());return new JSONObject().put("name",name).put("uri",uri).put("chapters",a);}
+        JSONObject json()throws JSONException {
+            JSONArray a=new JSONArray();for(Chapter c:chapters)a.put(c.json());
+            JSONObject json=new JSONObject().put("name",name).put("uri",uri).put("chapters",a);
+            if(cover!=null)json.put("cover",cover.json());
+            return json;
+        }
     }
     static class Node {
         String id,name,mime,uri; long size,modified,flags;
@@ -58,7 +64,12 @@ final class Library {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             String[] p=stack.pop();if(!visited.add(p[0]))continue;
             Manga m=new Manga(p[1],DocumentsContract.buildDocumentUriUsingTree(tree,p[0]).toString());
-            for(Node n:children(tree,p[0]))if(n.directory())stack.push(new String[]{n.id,n.name});else if(n.chapter())m.chapters.add(n.asChapter());
+            for(Node n:children(tree,p[0])){
+                if(n.directory())stack.push(new String[]{n.id,n.name});
+                else if(n.chapter())m.chapters.add(n.asChapter());
+                else if(n.name.equalsIgnoreCase("cover.jpg")&&(m.cover==null||n.uri.compareTo(m.cover.uri)<0))
+                    m.cover=n.asChapter();
+            }
             if(!m.chapters.isEmpty()){m.chapters.sort((a,b)->Rules.natural(a.name,b.name));out.add(m);}
         }
         out.sort((a,b)->Rules.natural(a.name,b.name));return out;
@@ -66,7 +77,7 @@ final class Library {
     long added(Manga m){long first=prefs.getLong("added:"+m.uri,0);if(first>0)return first;long newest=0;for(Chapter c:m.chapters)newest=Math.max(newest,c.modified);return newest;}
     void cache(String root,List<Manga> list){try{JSONArray a=new JSONArray();SharedPreferences.Editor e=prefs.edit();long now=System.currentTimeMillis();for(Manga m:list){a.put(m.json());if(!prefs.contains("added:"+m.uri))e.putLong("added:"+m.uri,now);}e.putString("index:"+root,a.toString()).apply();}catch(JSONException ignored){}}
     List<Manga> cached(String root){
-        List<Manga> out=new ArrayList<>();try{JSONArray a=new JSONArray(prefs.getString("index:"+root,"[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Manga m=new Manga(o.getString("name"),o.getString("uri"));JSONArray b=o.getJSONArray("chapters");for(int j=0;j<b.length();j++)m.chapters.add(Chapter.parse(b.getJSONObject(j)));out.add(m);}}catch(JSONException ignored){}return out;
+        List<Manga> out=new ArrayList<>();try{JSONArray a=new JSONArray(prefs.getString("index:"+root,"[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Manga m=new Manga(o.getString("name"),o.getString("uri"));JSONArray b=o.getJSONArray("chapters");for(int j=0;j<b.length();j++)m.chapters.add(Chapter.parse(b.getJSONObject(j)));JSONObject cover=o.optJSONObject("cover");if(cover!=null)m.cover=Chapter.parse(cover);out.add(m);}}catch(JSONException ignored){}return out;
     }
     static class Position {
         final String chapter, name;final int page,offset,total;final long time;

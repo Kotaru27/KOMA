@@ -17,8 +17,13 @@ public class MainActivity extends Activity {
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService scanner=Executors.newSingleThreadExecutor(), indexer=Executors.newSingleThreadExecutor();
     final ThreadPoolExecutor decoder=(ThreadPoolExecutor)Executors.newFixedThreadPool(2);
-    Library library; Archives archives;
-    LinearLayoutManager libraryLayout; TextView sortButton, backButton; int sortMode=0;
+    final ThreadPoolExecutor coverWorker=(ThreadPoolExecutor)Executors.newFixedThreadPool(1);
+    Library library; Archives archives; CoverStore covers;
+    LinearLayoutManager libraryLayout; GridLayoutManager shelfLayout;
+    TextView sortButton, backButton, folderButton; int sortMode=0;
+    ShelfAdapter shelfAdapter;
+    Parcelable shelfPosition;
+    String coverTargetUri="";
     String lastSavedKey=""; int lastSavedOffset=Integer.MIN_VALUE; String lastControlKey=""; int lastControlPage=-1;
     final String[] sortNames={"A–Z", "Recently read", "Recently added"};
     List<Library.Manga> mangas=new ArrayList<>();
@@ -35,10 +40,13 @@ public class MainActivity extends Activity {
     long lastCheckpoint=0,ignoreCoverageUntil=0;
     Future<?> indexJob, scanJob;
     static final int PICK=47;
+    static final int PICK_COVER=48;
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     final Runnable heartbeat=new Runnable(){public void run(){if(dead)return;if(pager!=null&&pager.getCurrentItem()==1&&hasWindowFocus()&&!scrubbing&&!restoring){observe();checkpoint(false);}main.postDelayed(this,350);}};
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);library=new Library(this);archives=new Archives(this);sortMode=Math.max(0,Math.min(2,library.prefs.getInt("library-sort",0)));
+        super.onCreate(state);library=new Library(this);archives=new Archives(this);covers=new CoverStore(this);
+        if(state!=null)coverTargetUri=state.getString("cover-target","");
+        sortMode=Math.max(0,Math.min(2,library.prefs.getInt("library-sort",0)));
         getWindow().setBackgroundDrawableResource(android.R.color.black);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
         requestRefreshRate();
@@ -53,10 +61,18 @@ public class MainActivity extends Activity {
             @Override public void onBindViewHolder(ScreenHolder h,int p){View v=screens[p];if(v.getParent()!=null)((ViewGroup)v.getParent()).removeView(v);h.frame.removeAllViews();h.frame.addView(v,new FrameLayout.LayoutParams(-1,-1));}
         });
         setContentView(pager);pager.setCurrentItem(1,false);
-        pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback(){@Override public void onPageSelected(int p){if(p!=1){checkpoint(true);if(p==0)renderHistory();if(p==2&&sortMode==1)renderLibrary();}else {hideKeyboard();}bars(p==1);}});
+        pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback(){
+            @Override public void onPageSelected(int p){
+                if(p!=1)checkpoint(true);else hideKeyboard();
+                if(p==0)renderHistory();
+                if(p==2){renderLibrary();libraryRows.post(()->visitShelfCards(true));}
+                else visitShelfCards(false);
+                bars(p==1);
+            }
+        });
         bars(true);main.post(heartbeat);
         String root=library.root();
-        if(root.isEmpty()||!library.permission(root,false)){showReaderState("KOMA","Choose your manga folder","Select Folder");main.postDelayed(()->{if(!dead)pickFolder();},350);}
+        if(root.isEmpty()||!library.permission(root,false))showReaderState("KOMA","Choose Mihon/downloads or a folder with CBZ chapters.","Select Folder");
         else {mangas=library.cached(root);renderLibrary();renderHistory();restoreActive();refresh();}
     }
     static class ScreenHolder extends RecyclerView.ViewHolder{FrameLayout frame;ScreenHolder(FrameLayout f){super(f);frame=f;}}
@@ -124,16 +140,28 @@ public class MainActivity extends Activity {
         historyRows=new AxisList(this);historyRows.setLayoutManager(new LinearLayoutManager(this));historyRows.setItemAnimator(null);historyRows.setOverScrollMode(View.OVER_SCROLL_NEVER);historyAdapter=new RowAdapter();historyRows.setAdapter(historyAdapter);history.addView(historyRows,new LinearLayout.LayoutParams(-1,0,1));
     }
     void buildManager(){
-        LinearLayout header=horizontal();backButton=iconAction("‹","Back",()->{if(browsing!=null){browsing=null;search.setText("");renderLibrary();}else pager.setCurrentItem(1,true);});header.addView(backButton);
+        LinearLayout header=horizontal();backButton=iconAction("‹","Back",()->{if(browsing!=null)leaveChapters();else pager.setCurrentItem(1,true);});header.addView(backButton);
         libraryTitle=title("Library");libraryTitle.setSingleLine(true);libraryTitle.setEllipsize(TextUtils.TruncateAt.END);flex(header,libraryTitle);
-        header.addView(iconAction("↻","Refresh library",this::refresh));TextView change=outlined("Change Folder",this::pickFolder);change.setTextSize(12);change.setPadding(dp(9),0,dp(9),0);header.addView(change);manager.addView(header);
+        header.addView(iconAction("↻","Refresh library",this::refresh));
+        folderButton=outlined("Select Folder",()->{if(browsing==null)pickFolder();else showCoverOptions(browsing);});
+        folderButton.setTextSize(12);folderButton.setPadding(dp(9),0,dp(9),0);header.addView(folderButton);manager.addView(header);
         LinearLayout searchBox=horizontal();android.graphics.drawable.GradientDrawable searchBg=rounded(0xff0d0d0d,8);searchBg.setStroke(dp(1),0xff242424);searchBox.setBackground(searchBg);TextView glyph=text("⌕",25,0xffaaaaaa);glyph.setGravity(Gravity.CENTER);searchBox.addView(glyph,new LinearLayout.LayoutParams(dp(38),dp(46)));
         search=new EditText(this);search.setSingleLine(true);search.setHint("Search manga");search.setTextColor(Color.WHITE);search.setHintTextColor(0xff888888);search.setTextSize(15);search.setBackgroundColor(Color.TRANSPARENT);search.setPadding(0,0,dp(4),0);search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchBox.addView(search,new LinearLayout.LayoutParams(0,dp(46),1));clearSearch=iconAction("×","Clear search",()->search.setText(""));clearSearch.setVisibility(View.INVISIBLE);searchBox.addView(clearSearch,new LinearLayout.LayoutParams(dp(44),dp(46)));manager.addView(searchBox,new LinearLayout.LayoutParams(-1,dp(46)));
         search.setOnEditorActionListener((v,a,e)->{hideKeyboard();return true;});
         search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){clearSearch.setVisibility(s.length()==0?View.INVISIBLE:View.VISIBLE);renderLibrary();}public void afterTextChanged(Editable e){}});
         LinearLayout meta=horizontal();libraryMessage=text("",12,0xff999999);flex(meta,libraryMessage);sortButton=action(sortNames[sortMode]+"  ▾",this::showSort);sortButton.setTextSize(12);meta.addView(sortButton);manager.addView(meta);
-        libraryRows=new AxisList(this);libraryRows.setOverScrollMode(View.OVER_SCROLL_NEVER);libraryLayout=new LinearLayoutManager(this);libraryRows.setLayoutManager(libraryLayout);libraryRows.setItemAnimator(null);libraryRows.setClipToPadding(false);libraryAdapter=new RowAdapter();libraryRows.setAdapter(libraryAdapter);
+        libraryRows=new AxisList(this);libraryRows.setOverScrollMode(View.OVER_SCROLL_NEVER);libraryRows.setItemAnimator(null);libraryRows.setClipToPadding(false);
+        libraryLayout=new LinearLayoutManager(this);libraryAdapter=new RowAdapter();
+        shelfLayout=new GridLayoutManager(this,2);shelfAdapter=new ShelfAdapter();
+        shelfLayout.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup(){
+            @Override public int getSpanSize(int position){return shelfAdapter.getItemViewType(position)==ShelfAdapter.RESUME?shelfLayout.getSpanCount():1;}
+        });
+        libraryRows.setLayoutManager(shelfLayout);libraryRows.setAdapter(shelfAdapter);
+        libraryRows.addOnLayoutChangeListener((view,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom)->{
+            int columns=Math.max(2,Math.min(5,(right-left)/dp(162)));
+            if(shelfLayout.getSpanCount()!=columns)shelfLayout.setSpanCount(columns);
+        });
         manager.addView(libraryRows,new LinearLayout.LayoutParams(-1,0,1));manager.setFocusableInTouchMode(true);manager.requestFocus();
     }
     void showSort(){
@@ -164,23 +192,106 @@ public class MainActivity extends Activity {
             h.button.setOnClickListener(v->r.run.run());h.root.setOnClickListener(v->r.run.run());
         }
     }
+    static String chapterTitle(String name){return name.replaceFirst("(?i)( \\([0-9a-f]{6}\\))?\\.cbz$","");}
+
+    void browseChapters(Library.Manga manga){
+        hideKeyboard();
+        shelfPosition=search.length()==0?shelfLayout.onSaveInstanceState():null;
+        browsing=manga;
+        resetLibrarySearch();
+        libraryRows.scrollToPosition(0);
+    }
+
+    void leaveChapters(){
+        browsing=null;
+        resetLibrarySearch();
+        if(shelfPosition!=null)shelfLayout.onRestoreInstanceState(shelfPosition);
+        shelfPosition=null;
+    }
+
+    private void resetLibrarySearch(){
+        if(search.length()==0)renderLibrary();else search.setText("");
+    }
+
+    boolean shelfVisible(){return !dead&&pager!=null&&pager.getCurrentItem()==2&&browsing==null;}
+
+    private void visitShelfCards(boolean visible){shelfAdapter.visit(libraryRows,visible);}
+
+    private Library.Position validPosition(Library.Manga manga){
+        Library.Position progress=library.position(manga);
+        if(progress!=null&&manga.chapters.stream().anyMatch(chapter->chapter.uri.equals(progress.chapter)))return progress;
+        return null;
+    }
+
     void renderLibrary(){
-        if(libraryAdapter==null)return;String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);List<Row> rows=new ArrayList<>();
-        if(browsing!=null){Library.Manga m=browsing;libraryTitle.setText(m.name);search.setHint("Search chapters");sortButton.setVisibility(View.GONE);Library.Position position=library.position(m);
-            if(position!=null&&q.isEmpty())rows.add(new Row("Continue reading",position.name+" · Page "+(position.page+1),"Resume",()->{hideKeyboard();resume(m,true);}));
-            int count=0;for(int i=0;i<m.chapters.size();i++){int index=i;Library.Chapter c=m.chapters.get(i);if(c.name.toLowerCase(Locale.ROOT).contains(q)){count++;rows.add(new Row(c.name.replaceFirst("(?i)\\.cbz$",""),"Chapter "+(i+1),"›",()->{hideKeyboard();open(m,index,0,0,true);}));}}
-            libraryMessage.setText(count+" chapters");
-        }else{
-            libraryTitle.setText("Library");search.setHint("Search manga");sortButton.setVisibility(View.VISIBLE);sortButton.setText(sortNames[sortMode]+"  ▾");
-            List<Library.Manga> sorted=new ArrayList<>(mangas);Map<String,Long> times=new HashMap<>();
-            if(sortMode!=0)for(Library.Manga m:sorted){Library.Position p=library.position(m);times.put(m.uri,sortMode==1?(p==null?0L:p.time):library.added(m));}
-            sorted.sort((a,b)->{int n=sortMode==0?0:Long.compare(times.get(b.uri),times.get(a.uri));return n!=0?n:Rules.natural(a.name,b.name);});
-            for(Library.Manga m:sorted)if(m.name.toLowerCase(Locale.ROOT).contains(q)||m.chapters.stream().anyMatch(c->c.name.toLowerCase(Locale.ROOT).contains(q))){
-                rows.add(new Row(m.name,m.chapters.size()+" chapters","›",()->{hideKeyboard();browsing=m;search.setText("");renderLibrary();libraryRows.scrollToPosition(0);}));
-            }
-            if(!scanning)libraryMessage.setText(library.root().isEmpty()?"Choose a folder to begin":rows.size()+" manga");
+        if(libraryAdapter==null)return;
+        String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        if(browsing!=null)renderChapters(browsing,query);
+        else renderShelf(query);
+    }
+
+    private void renderChapters(Library.Manga manga,String query){
+        if(libraryRows.getAdapter()!=libraryAdapter){
+            libraryRows.setAdapter(null);
+            libraryRows.setLayoutManager(libraryLayout);
+            libraryRows.setAdapter(libraryAdapter);
         }
-        libraryAdapter.set(rows);if(rows.isEmpty()&&!scanning&&!q.isEmpty())libraryMessage.setText("No matches");
+        libraryTitle.setText(manga.name);
+        search.setHint("Search chapters");
+        folderButton.setText("Cover");
+        sortButton.setVisibility(View.GONE);
+        Library.Position progress=validPosition(manga);
+        List<Row> rows=new ArrayList<>();
+        if(progress!=null&&query.isEmpty())
+            rows.add(new Row("Continue reading",chapterTitle(progress.name)+" · Page "+(progress.page+1),"Resume",()->{hideKeyboard();resume(manga,true);}));
+        int count=0;
+        for(int i=0;i<manga.chapters.size();i++){
+            int index=i;
+            Library.Chapter chapter=manga.chapters.get(i);
+            if(chapter.name.toLowerCase(Locale.ROOT).contains(query)){
+                count++;
+                rows.add(new Row(chapterTitle(chapter.name),"Chapter "+(i+1),"›",()->{hideKeyboard();open(manga,index,0,0,true);}));
+            }
+        }
+        libraryMessage.setText(count==0&&!query.isEmpty()?"No matches":count+" chapters");
+        libraryAdapter.set(rows);
+    }
+
+    private void renderShelf(String query){
+        if(libraryRows.getAdapter()!=shelfAdapter){
+            libraryRows.setAdapter(null);
+            libraryRows.setLayoutManager(shelfLayout);
+            libraryRows.setAdapter(shelfAdapter);
+        }
+        libraryTitle.setText("Library");
+        search.setHint("Search manga");
+        folderButton.setText(library.root().isEmpty()?"Select Folder":"Change Folder");
+        sortButton.setVisibility(View.VISIBLE);
+        sortButton.setText(sortNames[sortMode]+"  ▾");
+        List<Library.Manga> visible=new ArrayList<>();
+        Map<String,Library.Position> positions=new HashMap<>();
+        Map<String,Long> times=new HashMap<>();
+        Library.Manga recent=null;
+        long latest=Long.MIN_VALUE;
+        for(Library.Manga manga:mangas){
+            if(!manga.name.toLowerCase(Locale.ROOT).contains(query)&&manga.chapters.stream().noneMatch(c->c.name.toLowerCase(Locale.ROOT).contains(query)))continue;
+            visible.add(manga);
+            Library.Position progress=validPosition(manga);
+            if(progress!=null){
+                positions.put(manga.uri,progress);
+                if(query.isEmpty()&&progress.time>latest){recent=manga;latest=progress.time;}
+            }
+            if(sortMode!=0)times.put(manga.uri,sortMode==1?(progress==null?0L:progress.time):library.added(manga));
+        }
+        visible.sort((a,b)->{
+            int order=sortMode==0?0:Long.compare(times.get(b.uri),times.get(a.uri));
+            return order!=0?order:Rules.natural(a.name,b.name);
+        });
+        if(scanning)libraryMessage.setText("Scanning folders…");
+        else if(library.root().isEmpty())libraryMessage.setText("Choose Mihon/downloads or a CBZ folder");
+        else if(visible.isEmpty())libraryMessage.setText(query.isEmpty()?"No CBZ chapters found":"No matches");
+        else libraryMessage.setText(visible.size()+" manga");
+        shelfAdapter.set(visible,positions,recent);
     }
     void renderHistory(){
         if(historyAdapter==null)return;List<Library.Manga> list=new ArrayList<>(mangas);list.removeIf(m->library.position(m)==null);list.sort((a,b)->Long.compare(library.position(b).time,library.position(a).time));List<Row> rows=new ArrayList<>();
@@ -189,16 +300,77 @@ public class MainActivity extends Activity {
     }
     void pickFolder(){
         if(pickerOpen)return;checkpoint(true);pickerOpen=true;
-        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        String root=library.root();
+        if(!root.isEmpty())i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,Uri.parse(root));
         try{startActivityForResult(i,PICK);}catch(ActivityNotFoundException e){pickerOpen=false;toast("Folder picker unavailable");}
     }
+    private void showCoverOptions(Library.Manga manga){
+        List<String> labels=new ArrayList<>();
+        List<Runnable> actions=new ArrayList<>();
+        labels.add("Choose an image");actions.add(()->pickCover(manga));
+        Archives.Page page=selected!=null&&selected.uri.equals(manga.uri)?current():null;
+        if(page!=null){
+            labels.add("Use current page");
+            actions.add(()->changeCover(()->covers.setCustomCover(manga,archives.decode(page,420)),"Cover saved"));
+        }
+        try{
+            if(covers.hasCustomCover(manga)){
+                labels.add("Reset to automatic cover");
+                actions.add(()->changeCover(()->covers.resetCustomCover(manga),"Automatic cover restored"));
+            }
+        }catch(Exception ignored){}
+        new AlertDialog.Builder(this).setTitle("Manga cover")
+            .setItems(labels.toArray(new String[0]),(dialog,index)->actions.get(index).run()).show();
+    }
+
+    private void pickCover(Library.Manga manga){
+        if(!coverTargetUri.isEmpty())return;
+        coverTargetUri=manga.uri;
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(intent,PICK_COVER);}
+        catch(ActivityNotFoundException e){coverTargetUri="";toast("Image picker unavailable");}
+    }
+
+    private interface CoverChange {void apply()throws Exception;}
+
+    private void changeCover(CoverChange update,String message){
+        coverWorker.submit(()->{
+            try{
+                update.apply();
+                main.post(()->{if(!dead){renderLibrary();toast(message);}});
+            }catch(Exception|OutOfMemoryError e){
+                main.post(()->{if(!dead)toast("Could not update cover");});
+            }
+        });
+    }
+
     @Override protected void onActivityResult(int request,int result,Intent data){
-        super.onActivityResult(request,result,data);if(request!=PICK)return;pickerOpen=false;if(result!=RESULT_OK||data==null||data.getData()==null)return;
-        Uri uri=data.getData();int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        try{if((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION)==0)throw new SecurityException("Read permission not granted");
-            if((flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION)!=0)getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            else getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);if(!library.permission(uri.toString(),false))throw new SecurityException();
-            checkpoint(true);clearReader();library.prefs.edit().putString("root",uri.toString()).remove("active").apply();mangas=library.cached(uri.toString());browsing=null;renderLibrary();renderHistory();refresh();pager.setCurrentItem(1,false);
+        super.onActivityResult(request,result,data);
+        if(request==PICK_COVER){
+            Library.Manga manga=find(coverTargetUri);coverTargetUri="";
+            if(result==RESULT_OK&&manga!=null&&data!=null&&data.getData()!=null){
+                Uri image=data.getData();
+                changeCover(()->covers.setCustomCover(manga,image),"Cover saved");
+            }
+            return;
+        }
+        if(request!=PICK)return;
+        pickerOpen=false;
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();String root=uri.toString();
+        try{
+            if((data.getFlags()&Intent.FLAG_GRANT_READ_URI_PERMISSION)==0)throw new SecurityException("Read permission not granted");
+            getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if(!library.permission(root,false))throw new SecurityException();
+            if(!root.equals(library.root())){
+                checkpoint(true);clearReader();
+                library.prefs.edit().putString("root",root).remove("active").apply();
+                mangas=library.cached(root);browsing=null;shelfPosition=null;
+                resetLibrarySearch();renderHistory();
+            }
+            pager.setCurrentItem(2,false);refresh();
         }catch(Exception e){toast("Could not keep folder access. Choose another folder.");}
     }
     void refresh(){
@@ -206,7 +378,7 @@ public class MainActivity extends Activity {
         int token=++scanGeneration;if(scanJob!=null)scanJob.cancel(true);scanning=true;libraryMessage.setText("Scanning folders…");
         scanJob=scanner.submit(()->{try{List<Library.Manga> result=library.scan(root);if(Thread.currentThread().isInterrupted())return;library.cache(root,result);
             main.post(()->{if(dead||token!=scanGeneration||!root.equals(library.root()))return;scanning=false;mangas=result;if(browsing!=null){String id=browsing.uri;browsing=find(id);}renderLibrary();renderHistory();if(selected==null)restoreActive();if(mangas.isEmpty())libraryMessage.setText("No CBZ chapters found");});
-        }catch(Exception e){main.post(()->{if(dead||token!=scanGeneration)return;scanning=false;libraryMessage.setText("Cannot scan folder. Refresh or change folder.");if(!library.permission(root,false)){clearReader();mangas=new ArrayList<>();browsing=null;renderLibrary();renderHistory();}});}});
+        }catch(Exception e){main.post(()->{if(dead||token!=scanGeneration)return;scanning=false;if(!library.permission(root,false)){clearReader();mangas=new ArrayList<>();browsing=null;renderLibrary();renderHistory();}libraryMessage.setText("Cannot scan folder. Refresh or change folder.");});}});
     }
     Library.Manga find(String id){for(Library.Manga m:mangas)if(m.uri.equals(id))return m;return null;}
     void restoreActive(){Library.Manga m=find(library.prefs.getString("active",""));if(m!=null)resume(m,false);else if(pages.isEmpty()&&!loading)readyState();}
@@ -282,8 +454,9 @@ public class MainActivity extends Activity {
     }
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus&&pager!=null)bars(pager.getCurrentItem()==1);}
+    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("cover-target",coverTargetUri);}
     @Override protected void onPause(){checkpoint(true);super.onPause();}
-    @Override protected void onResume(){super.onResume();if(pager!=null&&!library.root().isEmpty()&&!library.permission(library.root(),false)&&selected!=null){clearReader();mangas=new ArrayList<>();renderLibrary();renderHistory();showReaderState("Folder access expired","Choose your manga folder again.","Select Folder");}}
-    @Override public void onBackPressed(){if(pager.getCurrentItem()==2&&browsing!=null){browsing=null;search.setText("");renderLibrary();}else if(pager.getCurrentItem()!=1)pager.setCurrentItem(1,true);else if(controls)toggleControls();else super.onBackPressed();}
-    @Override protected void onDestroy(){checkpoint(true);dead=true;main.removeCallbacksAndMessages(null);scanner.shutdownNow();indexer.shutdownNow();decoder.shutdownNow();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();if(pager!=null&&!library.root().isEmpty()&&!library.permission(library.root(),false)){clearReader();mangas=new ArrayList<>();browsing=null;renderLibrary();renderHistory();libraryMessage.setText("Folder access expired");showReaderState("Folder access expired","Choose Mihon/downloads or a folder with CBZ chapters.","Select Folder");}}
+    @Override public void onBackPressed(){if(pager.getCurrentItem()==2&&browsing!=null)leaveChapters();else if(pager.getCurrentItem()!=1)pager.setCurrentItem(1,true);else if(controls)toggleControls();else super.onBackPressed();}
+    @Override protected void onDestroy(){checkpoint(true);dead=true;main.removeCallbacksAndMessages(null);scanner.shutdownNow();indexer.shutdownNow();decoder.shutdownNow();coverWorker.shutdownNow();super.onDestroy();}
 }

@@ -11,7 +11,7 @@ import java.util.zip.*;
 import android.graphics.Bitmap;
 @RunWith(AndroidJUnit4.class)
 public class StartupTest {
- @Test public void activityStarts(){try(ActivityScenario<MainActivity> s=ActivityScenario.launch(MainActivity.class)){s.onActivity(a->{assertNotNull(a.findViewById(android.R.id.content));assertEquals(1,a.pager.getCurrentItem());assertNotNull(a.search);assertNotNull(a.libraryLayout);assertTrue(a.libraryRows.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager);assertNotNull(a.stateButton);assertNotNull(a.chapterHeading);});}}
+ @Test public void activityStarts(){try(ActivityScenario<MainActivity> s=ActivityScenario.launch(MainActivity.class)){s.onActivity(a->{assertNotNull(a.findViewById(android.R.id.content));assertEquals(1,a.pager.getCurrentItem());assertNotNull(a.search);assertSame(a.shelfLayout,a.libraryRows.getLayoutManager());assertNotNull(a.stateButton);assertNotNull(a.chapterHeading);});}}
  @Test public void archiveIndexAndDecode() throws Exception {
    android.content.Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
    File f=new File(c.getCacheDir(),"fixture.cbz");Bitmap b=Bitmap.createBitmap(32,48,Bitmap.Config.ARGB_8888);
@@ -22,5 +22,77 @@ public class StartupTest {
    try{a.decode(pages.get(2),100);fail("Corrupt page decoded");}catch(IOException expected){}
    CoverStore covers=new CoverStore(c);Bitmap cover=covers.cover(ch);assertNotNull(cover);assertEquals(32,cover.getWidth());assertNotNull(covers.cached(ch));
    f.delete();
+ }
+
+ @Test public void shelfUsesCustomThenFolderThenFirstReadableChapter() throws Exception {
+   android.content.Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+   File folder=java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(),"shelf").toFile();
+   File sidecar=new File(folder,"cover.jpg");
+   File archive=new File(folder,"Chapter 01 (ab1234).cbz");
+   File invalid=new File(folder,"Chapter 00.cbz");
+   Bitmap page=Bitmap.createBitmap(32,48,Bitmap.Config.ARGB_8888);
+   Bitmap explicit=Bitmap.createBitmap(16,24,Bitmap.Config.ARGB_8888);
+   Bitmap chosen=Bitmap.createBitmap(24,36,Bitmap.Config.ARGB_8888);
+   Library.Manga manga=new Library.Manga("Shelf fixture",android.net.Uri.fromFile(folder).toString());
+   CoverStore covers=new CoverStore(context);
+   try {
+     try(ZipOutputStream zip=new ZipOutputStream(new FileOutputStream(archive))){
+       zip.putNextEntry(new ZipEntry("1.png"));
+       page.compress(Bitmap.CompressFormat.PNG,100,zip);zip.closeEntry();
+     }
+     try(OutputStream out=new FileOutputStream(invalid)){out.write(1);}
+     try(OutputStream out=new FileOutputStream(sidecar)){explicit.compress(Bitmap.CompressFormat.JPEG,90,out);}
+     manga.chapters.add(chapter(invalid));
+     manga.chapters.add(chapter(archive));
+     manga.cover=chapter(sidecar);
+     assertEquals(16,covers.cover(manga).getWidth());
+     covers.setCustomCover(manga,chosen);
+     assertEquals(24,covers.cover(manga).getWidth());
+     assertEquals(24,new CoverStore(context).cover(manga).getWidth());
+     covers.resetCustomCover(manga);
+     assertEquals(16,covers.cover(manga).getWidth());
+     manga.cover=null;
+     assertEquals(32,covers.cover(manga).getWidth());
+   }finally {
+     covers.resetCustomCover(manga);
+     page.recycle();explicit.recycle();chosen.recycle();
+     sidecar.delete();archive.delete();invalid.delete();folder.delete();
+   }
+ }
+
+ @Test public void shelfResumeOpensSavedSeriesAndCoverOpensChapters(){
+   try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+     scenario.onActivity(activity->{
+       Library.Manga manga=new Library.Manga("Shelf resume fixture","file:///missing-test-series");
+       Library.Chapter chapter=new Library.Chapter("Chapter 02 (ab1234).cbz","file:///missing-test-series/chapter.cbz",1,1);
+       manga.chapters.add(chapter);
+       activity.mangas=List.of(manga);
+       activity.library.save(manga,chapter,4,-10,12);
+       try{
+         activity.pager.setCurrentItem(2,false);activity.renderLibrary();
+         assertEquals(2,activity.shelfAdapter.getItemCount());
+         assertEquals(ShelfAdapter.RESUME,activity.shelfAdapter.getItemViewType(0));
+         assertEquals(activity.shelfLayout.getSpanCount(),activity.shelfLayout.getSpanSizeLookup().getSpanSize(0));
+         ShelfAdapter.Card cover=activity.shelfAdapter.createViewHolder(activity.libraryRows,0);
+         activity.shelfAdapter.bindViewHolder(cover,1);
+         cover.itemView.performClick();
+         assertSame(manga,activity.browsing);
+         assertSame(activity.libraryLayout,activity.libraryRows.getLayoutManager());
+         activity.leaveChapters();
+         ShelfAdapter.Card resume=activity.shelfAdapter.createViewHolder(activity.libraryRows,ShelfAdapter.RESUME);
+         activity.shelfAdapter.bindViewHolder(resume,0);
+         assertEquals("Chapter 02 · Page 5 of 12",resume.detail.getText().toString());
+         resume.itemView.performClick();
+         assertSame(manga,activity.selected);
+         assertEquals(1,activity.pager.getCurrentItem());
+       }finally{
+         activity.library.prefs.edit().remove("pos:"+manga.uri).remove("active").apply();
+       }
+     });
+   }
+ }
+
+ private static Library.Chapter chapter(File file){
+   return new Library.Chapter(file.getName(),android.net.Uri.fromFile(file).toString(),file.length(),file.lastModified());
  }
 }

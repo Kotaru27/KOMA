@@ -2,6 +2,13 @@
 
 Clean-room Android implementation: Java 17, AndroidX RecyclerView and ViewPager2, Storage Access Framework, no network permission, accounts, advertisements or analytics.
 
+## 1.3 Mihon shelf preview
+
+- In Koma, select the `downloads` folder inside your configured Mihon storage location. Koma reads nested source and series folders in place and opens the shelf after selection.
+- A series card opens its chapter list. The full-width Continue Reading card opens the most recent available chapter at its saved page and offset.
+- Choose **Cover** in a series' chapter list to pick an image or use the current reader page. Koma stores the chosen image privately. Without a custom cover, Koma uses `cover.jpg` in the series folder, then tries the earliest downloaded CBZ chapters. Covers load on demand and are cached locally.
+- The shelf preview builds from the 1.2 reader and uses read-only access to the selected folder. GitHub Actions debug APKs install separately from other Koma builds because each run has its own application ID.
+
 ## 1.2 Reference APK layout
 - Compact text-first library and history rows; no cover decoding during library navigation. Search, all three sorting modes and chapter ordering retained.
 - Centered reader empty state with explicit Open library / Select Folder actions, compact outlined buttons, dark surfaces and separate chapter and page navigation.
